@@ -1,0 +1,88 @@
+name: Exact public Spin and Java guest recovery
+on:
+  push:
+    branches: [ci/atto-spin-exact-recovery-20261212]
+permissions:
+  contents: read
+jobs:
+  scalar-imports:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ github.token }}
+      - name: Replay public Java scalar candidate and Spin import suite
+        run: |
+          set -euo pipefail
+          fetch_exact() {
+            local name="$1" sha="$2" path="$3"
+            git init -q "$path"
+            git -C "$path" remote add origin "https://github.com/atto-lang/$name.git"
+            git -C "$path" fetch --depth=1 origin "$sha"
+            git -C "$path" checkout --detach FETCH_HEAD
+            test "$(git -C "$path" rev-parse HEAD)" = "$sha"
+            git -C "$path" submodule update --init --recursive
+            test -z "$(git -C "$path" status --porcelain --untracked-files=all --ignore-submodules=none)"
+            echo "$name HEAD=$sha TREE=$(git -C "$path" rev-parse 'HEAD^{tree}')"
+          }
+          java_sha=38d7691d090051887c4df16c82fcd83f5327799f
+          spin_sha=4142b6c45397154c3e97c60cd2478c50a5214f3b
+          compiler="$RUNNER_TEMP/java"
+          spin="$RUNNER_TEMP/spin"
+          fetch_exact atto-source.java "$java_sha" "$compiler"
+          fetch_exact atto-spin "$spin_sha" "$spin"
+          (cd "$compiler"; mvn -B -ntp -Dtest=SpinScalarPolicyGuestTest -DfailIfNoTests=true clean test dependency:build-classpath -Dmdep.outputFile=target/classpath.txt)
+          python3 - "$compiler" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          from pathlib import Path
+          root = ET.parse(Path(sys.argv[1]) / 'target/surefire-reports/TEST-dev.oreslang.SpinScalarPolicyGuestTest.xml').getroot()
+          assert all(root.attrib[k] == '0' for k in ('errors','failures','skipped'))
+          assert {x.attrib['name'] for x in root.findall('testcase')} == {'explicitRegistryPackagesOriginalSourceBytes','allSharedPolicyFixturesExecuteWithActualImports'}
+          print('SPIN_SCALAR_REGISTERED_JVM_GUEST_PASS')
+          PY
+          export SPIN_JAVA_CHECKOUT="$compiler" SPIN_JAVA_SHA="$java_sha"
+          bash "$spin/scripts/check-portable-server.sh" java "$spin_sha" "$compiler" "$java_sha" "$spin/scripts/adapters/java-candidate.sh"
+          echo SPIN_SCALAR_EXTERNAL_REPLAY_PASS
+  pooled:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ github.token }}
+      - name: Exact pooled actor runtime smoke
+        run: |
+          set -euo pipefail
+          spin="$RUNNER_TEMP/spin"
+          compiler="$RUNNER_TEMP/java"
+          spin_sha=f20b6eb8c22710f4cbf30c881b5abc6e67db04f0
+          git init -q "$spin"
+          git -C "$spin" remote add origin https://github.com/atto-lang/atto-spin.git
+          git -C "$spin" fetch --depth=1 origin "$spin_sha"
+          git -C "$spin" checkout --detach FETCH_HEAD
+          test "$(git -C "$spin" rev-parse HEAD)" = "$spin_sha"
+          git -C "$spin" submodule update --init --recursive
+          java_sha="$(git -C "$spin" show HEAD:JAVA_SPEC_TIP_REF)"
+          git init -q "$compiler"
+          git -C "$compiler" remote add origin https://github.com/atto-lang/atto-source.java.git
+          git -C "$compiler" fetch --depth=1 origin "$java_sha"
+          git -C "$compiler" checkout --detach FETCH_HEAD
+          test "$(git -C "$compiler" rev-parse HEAD)" = "$java_sha"
+          git -C "$compiler" submodule update --init --recursive
+          echo "SPIN_HEAD=$spin_sha SPIN_TREE=$(git -C "$spin" rev-parse 'HEAD^{tree}') JAVA_HEAD=$java_sha JAVA_TREE=$(git -C "$compiler" rev-parse 'HEAD^{tree}')"
+          cd "$spin"
+          python3 -B scripts/test-sustained-client.py
+          python3 -B scripts/test-sustained-matrix.py
+          python3 -B scripts/test-process-resources.py
+          python3 -B tests/test-sustained-fixture.py
+          bash scripts/replay-spec-tip-java.sh "$compiler"
+          export SPIN_JAVA_CHECKOUT="$compiler" SPIN_JAVA_SHA="$java_sha"
+          python3 -B scripts/sustained-matrix.py --candidate-java --duration 8 --concurrency 8 --out "$RUNNER_TEMP/pooled-results"
+          echo SPIN_POOLED_EXTERNAL_REPLAY_PASS
