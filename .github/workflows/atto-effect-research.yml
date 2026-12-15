@@ -1,0 +1,27 @@
+name: Requalify existing public capability closure
+on:
+  push:
+    branches: ['ci/atto-effect-research-a5b2c724']
+permissions: {}
+jobs:
+  closure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Fetch exact public tree
+        run: |
+          set -euo pipefail
+          git init source
+          git -C source -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-common-source.git a5b2c724ea60ef7ddbfa582cb69c7c37e8ed5a12
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = a5b2c724ea60ef7ddbfa582cb69c7c37e8ed5a12
+          test "$(git -C source rev-parse HEAD^{tree})" = 38cdcf0575897db8ef4b9b61afa25c7a195dc1b2
+      - name: Execute existing finite and differential capability models
+        working-directory: source
+        run: |
+          set -euo pipefail
+          node --version
+          node reference/research-capture-summary-v1.mjs
+          node reference/capability-capture-closure-bounded-v1.mjs
+          node --test tests/research-critical-effect-differential.test.mjs tests/critical-effect-closure-v1.test.mjs
+          git diff --exit-code HEAD --
