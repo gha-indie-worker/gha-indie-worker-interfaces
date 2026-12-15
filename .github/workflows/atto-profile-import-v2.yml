@@ -1,0 +1,31 @@
+name: Exact public Atto typed import conformance
+on:
+  push:
+    branches: ['ci/atto-profile-import-v2-335c73c8']
+permissions: {}
+jobs:
+  source-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Verify exact public source trees
+        run: |
+          set -euo pipefail
+          git init conformance
+          git -C conformance -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 335c73c829fede202be9cbc53ca5d666abf4b79e
+          git -C conformance checkout --detach FETCH_HEAD
+          test "$(git -C conformance rev-parse HEAD)" = 335c73c829fede202be9cbc53ca5d666abf4b79e
+          test "$(git -C conformance rev-parse HEAD^{tree})" = 78085ba72e52af6d43fe7e00a90d4eb29ba52a8d
+          git init common
+          git -C common -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-common-source.git 5b96f2ddff43a3c3135f29a7d3e18f4a0f952b78
+          git -C common checkout --detach FETCH_HEAD
+          test "$(git -C common rev-parse HEAD)" = 5b96f2ddff43a3c3135f29a7d3e18f4a0f952b78
+          test "$(git -C common rev-parse HEAD^{tree})" = d633a94c3b2c8db30fd30a58b1b92c3529ce7764
+      - name: Execute source contracts and historical regression suite
+        run: |
+          set -euo pipefail
+          export ATTO_COMMON_SOURCE="$PWD/common"
+          cd conformance
+          node --version
+          node --test tests/atto-library-profile-import-candidates-v2.test.mjs tests/atto-library-profiles-v1.test.mjs tests/atto-core-identity-stage1-v1.test.mjs tests/atto-core-source-bytes-v1.test.mjs
+          git diff --exit-code HEAD --
