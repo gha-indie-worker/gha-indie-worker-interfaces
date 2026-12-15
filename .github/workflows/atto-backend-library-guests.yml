@@ -1,0 +1,48 @@
+name: Public existing backend library guest qualification
+on:
+  push:
+    branches: ['ci/atto-public-library-backend-qualification-20261214']
+permissions: {}
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Fetch exact public compiler tree
+        run: |
+          set -euo pipefail
+          git init source
+          git -C source -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-source.rs.git eed7b830c7d9a022369bd6cf60f0c12e0fe7844a
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = eed7b830c7d9a022369bd6cf60f0c12e0fe7844a
+          test "$(git -C source rev-parse HEAD^{tree})" = 84609fd201b2039afea9c236bbe5496f6ee7a1b8
+      - name: Build compiler and execute actual existing library guests
+        working-directory: source
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.85.1 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.85.1
+          cargo build --locked --release --bin attoc
+          node tests/atto_libraries.mjs target/release/attoc
+          ATTOC=target/release/attoc node tests/constant_import_guest.mjs
+          ATTOC=target/release/attoc node tests/aot_no_fallback_guest.mjs
+  llvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Fetch exact public compiler tree
+        run: |
+          set -euo pipefail
+          git init source
+          git -C source -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-source.llvm.git a967bfa13478c73a014d0576372e30c30466afed
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = a967bfa13478c73a014d0576372e30c30466afed
+          test "$(git -C source rev-parse HEAD^{tree})" = ed5231b199e21a477161a175e561a056b3eff8d1
+      - name: Build compiler and execute actual existing library guests
+        working-directory: source
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y build-essential cmake clang llvm-dev python3
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --target oreslang-llvmc --parallel 2
+          ctest --test-dir build -R '^native_atto_libraries_v1$' --no-tests=error --output-on-failure
