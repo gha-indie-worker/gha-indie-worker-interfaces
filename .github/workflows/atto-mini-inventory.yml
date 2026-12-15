@@ -1,0 +1,28 @@
+name: Mini standalone root inventory regression
+on:
+  push:
+    branches: ['ci/atto-mini-inventory-cb64fb83']
+permissions: {}
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Verify exact public candidate
+        run: |
+          set -euo pipefail
+          git init common
+          git -C common -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-common-source.git cb64fb834cb765a31d108307e1c47728477a30b2
+          git -C common checkout --detach FETCH_HEAD
+          test "$(git -C common rev-parse HEAD)" = cb64fb834cb765a31d108307e1c47728477a30b2
+          test "$(git -C common rev-parse HEAD^{tree})" = 0f1db262d5243d78d58567fb4e2fbd4ccd297220
+      - name: Execute real profile and vendoring regression tests
+        working-directory: common
+        run: |
+          set -euo pipefail
+          T=tools/atto-stdlib/Cargo.toml
+          rustc --edition=2021 --test -D warnings tests/stdlib_profiles.rs -o /tmp/profiles
+          /tmp/profiles
+          cargo test --locked --manifest-path "$T"
+          cargo clippy --locked --manifest-path "$T" --all-targets -- -D warnings
+          cargo fmt --manifest-path "$T" --check
