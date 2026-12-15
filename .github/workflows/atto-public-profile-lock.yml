@@ -1,0 +1,48 @@
+name: Exact public Atto profile lock tests
+on:
+  push:
+    branches: ['ci/atto-public-profile-lock-36d674b9']
+permissions: {}
+jobs:
+  exact-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Fetch exact public source and verify
+        run: |
+          set -euo pipefail
+          git init source
+          cd source
+          git -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-common-source.git 36d674b99647a3a411ae507cc3a7a3514907aeef
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = 36d674b99647a3a411ae507cc3a7a3514907aeef
+          test "$(git rev-parse HEAD^{tree})" = c8451f1d051683cf85ca73eeb6ea865ec4427fcf
+      - name: Run strict Rust profile and vendoring tests
+        working-directory: source
+        run: |
+          set -euo pipefail
+          rustc --version
+          rustc --edition=2021 --test -D warnings tests/stdlib_profiles.rs -o /tmp/atto-profile
+          /tmp/atto-profile
+          cargo test --locked --manifest-path tools/atto-stdlib/Cargo.toml
+          cargo clippy --locked --manifest-path tools/atto-stdlib/Cargo.toml --all-targets -- -D warnings
+          git diff --exit-code HEAD --
+      - name: Execute manifest resolver and profile negative controls
+        working-directory: source
+        run: |
+          set -euo pipefail
+          T=tools/atto-stdlib/Cargo.toml
+          cargo run --locked --quiet --manifest-path "$T" -- profile --backend mini --upstream . --revision HEAD > /tmp/mini.json
+          cargo run --locked --quiet --manifest-path "$T" -- profile --backend llvm --upstream . --revision HEAD > /tmp/llvm.json
+          python3 -c 'import json; m=json.load(open("/tmp/mini.json")); f=json.load(open("/tmp/llvm.json")); assert len(m["sources"]) == 68 and len(f["sources"]) == 79; assert m["execution"] == "NOT_EXECUTED"; assert "stdlib/core/timeseries_bounds.atto" not in m["sources"]; assert "stdlib/core/num.atto" in m["sources"]; print("PROFILE_MANIFEST_PASS")'
+          if cargo run --locked --quiet --manifest-path "$T" -- profile --backend invalid --upstream . --revision HEAD; then exit 1; fi
+      - name: Check formatting and emit public formatting patch on failure
+        if: always()
+        working-directory: source
+        run: |
+          set -euo pipefail
+          if ! cargo fmt --manifest-path tools/atto-stdlib/Cargo.toml --check; then
+            cargo fmt --manifest-path tools/atto-stdlib/Cargo.toml
+            git diff -- tools/atto-stdlib/src/profile.rs tools/atto-stdlib/src/main.rs
+            exit 1
+          fi
