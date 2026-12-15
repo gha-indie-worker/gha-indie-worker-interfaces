@@ -1,0 +1,53 @@
+name: Exact temporal proof and baseline lint comparison
+on:
+  push:
+    branches: ['ci/atto-temporal-proof-baseline-c594a3d0']
+permissions: {}
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Verify public source and baseline
+        run: |
+          set -euo pipefail
+          git init spec
+          git -C spec -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-spec.git c594a3d079ab8c2e017eb6c27d2b1e68d595a3c1
+          git -C spec checkout --detach FETCH_HEAD
+          test "$(git -C spec rev-parse HEAD)" = c594a3d079ab8c2e017eb6c27d2b1e68d595a3c1
+          test "$(git -C spec rev-parse HEAD^{tree})" = 560844ecc0caf8c3ad20efa01ab83c822329e99e
+          git -C spec -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-spec.git 61913860432ca81c216a0e5e35f581cfbb735016
+          git -C spec worktree add --detach ../baseline FETCH_HEAD
+          test "$(git -C baseline rev-parse HEAD^{tree})" = 31a29d3be4c75228fe4bf33e16de31fe98f0a990
+      - name: Execute SMT proof and controls independently of lint
+        working-directory: spec
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y z3
+          z3 -T:30 verification/formal/time-segment-range-v1.smt2 | tee /tmp/time-proof
+          diff -u verification/formal/time-segment-range-v1.expected /tmp/time-proof
+          z3 -T:30 verification/permission-provider-pruning.smt2 | diff -u verification/permission-provider-pruning.expected -
+          z3 -T:30 verification/permission-effect-closure.smt2 | diff -u verification/permission-effect-closure.expected -
+      - name: Compare exact main lint failures without weakening the gate
+        run: |
+          set -euo pipefail
+          set +e
+          (cd baseline && cargo run --locked --offline --quiet --manifest-path tools/spec-lint/Cargo.toml -- .) > /tmp/base-lint 2>&1
+          base_rc=$?
+          (cd spec && cargo run --locked --offline --quiet --manifest-path tools/spec-lint/Cargo.toml -- .) > /tmp/candidate-lint 2>&1
+          candidate_rc=$?
+          set -e
+          echo "BASE_LINT=$base_rc CANDIDATE_LINT=$candidate_rc"
+          grep -E '^spec/|^language/' /tmp/base-lint > /tmp/base-findings
+          grep -E '^spec/|^language/' /tmp/candidate-lint > /tmp/candidate-findings
+          diff -u /tmp/base-findings /tmp/candidate-findings
+          echo "NO_NEW_LINT_FINDINGS; COMPLETE_LINT_REMAINS_FAILED"
+      - name: Existing normative reference models
+        working-directory: spec
+        run: |
+          set -euo pipefail
+          node --test tests/nested-wrapper-contract.test.mjs
+          node formal/escape-sidecar-trigger-reference-v2.mjs
+          node tests/guarantee-resource-accounting-v1-model.mjs
+          printf '%s\n' unsat unsat unsat sat unsat unsat > /tmp/expected
+          z3 -smt2 tests/guarantee-resource-accounting-v1.smt2 | diff -u /tmp/expected -
