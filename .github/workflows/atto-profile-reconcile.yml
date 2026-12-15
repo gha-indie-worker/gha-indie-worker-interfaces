@@ -1,0 +1,80 @@
+name: Exact reconciled public Atto profile tests
+on:
+  push:
+    branches: ['ci/atto-public-profile-reconcile-217322b0']
+permissions: {}
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Fetch immutable public source and verify both trees
+        run: |
+          set -euo pipefail
+          git init source
+          cd source
+          git -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-common-source.git c50af2ede6908075921c06a1b18d4421ed56bfcf
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = c50af2ede6908075921c06a1b18d4421ed56bfcf
+          test "$(git rev-parse HEAD^{tree})" = 24c3d7c669d583c6101fd0d694dbdacb080bea7f
+          rustc --edition=2021 --test -D warnings tests/stdlib_profiles.rs -o /tmp/profile
+          /tmp/profile
+          git -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-common-source.git 217322b013d6130bc167a6f8d68e5ad57ee93b5b
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = 217322b013d6130bc167a6f8d68e5ad57ee93b5b
+          test "$(git rev-parse HEAD^{tree})" = a68f9bf7d2033a99724d02d100b0283a80e458e9
+      - name: Rust tests and strict lint
+        working-directory: source
+        run: |
+          set -euo pipefail
+          T=tools/atto-stdlib/Cargo.toml
+          rustc --edition=2021 --test -D warnings tests/stdlib_profiles.rs -o /tmp/profile
+          /tmp/profile
+          cargo test --locked --manifest-path "$T"
+          cargo clippy --locked --manifest-path "$T" --all-targets -- -D warnings
+      - name: Exercise Mini inventory and namespace mutations
+        working-directory: source
+        run: |
+          set -euo pipefail
+          T=tools/atto-stdlib/Cargo.toml
+          tool() { cargo run --locked --quiet --manifest-path "$T" -- "$@"; }
+          root=$(mktemp -d)
+          trap 'rm -rf "$root"' EXIT
+          tool profile --backend mini --upstream . --revision HEAD > /tmp/mini.json
+          python3 -c 'import json; assert len(json.load(open("/tmp/mini.json"))["sources"]) == 68'
+          seed() {
+            rm -rf "$root/library" "$root/stdlib" "$root/vendor"
+            mkdir -p "$root/vendor/atto-stdlib"
+            printf '{"version":1,"upstream":{},"units":[{"source":"stdlib/core/%s.atto","output":"%s"}]}\n' "$1" "$2" > "$root/vendor/atto-stdlib/lock.json"
+            tool --compiler "$root" sync --upstream . --revision HEAD
+          }
+          check() { tool --compiler "$root" check-profile --backend mini --upstream .; }
+          reject() { if check; then echo "negative control unexpectedly passed"; exit 1; fi; }
+          seed cmp library/core/cmp.atto
+          check
+          touch "$root/library/core/hidden.atto"
+          reject
+          rm "$root/library/core/hidden.atto"
+          touch "$root/library/core/hidden.ores"
+          reject
+          rm "$root/library/core/hidden.ores"
+          ln -s cmp.atto "$root/library/core/hidden.atto"
+          reject
+          seed cmp library/std/cmp.atto
+          reject
+          seed cmp stdlib/core/cmp.atto
+          reject
+          seed deploy_route library/core/deploy_route.atto
+          reject
+          tool --compiler "$root" check-profile --backend llvm --upstream .
+          echo MINI_INVENTORY_NEGATIVE_CONTROLS_PASS
+      - name: Formatting
+        if: always()
+        working-directory: source
+        run: |
+          set -euo pipefail
+          if ! cargo fmt --manifest-path tools/atto-stdlib/Cargo.toml --check; then
+            cargo fmt --manifest-path tools/atto-stdlib/Cargo.toml
+            git diff -- tools/atto-stdlib/src/profile.rs
+            exit 1
+          fi
