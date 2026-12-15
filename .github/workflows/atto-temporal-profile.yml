@@ -1,0 +1,71 @@
+name: Exact public temporal profile and spec qualification
+on:
+  push:
+    branches: ['ci/atto-temporal-profile-370d013c']
+permissions: {}
+jobs:
+  catalog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Fetch and verify exact common source
+        run: |
+          set -euo pipefail
+          git init common
+          git -C common -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-common-source.git 370d013c711f4e1617c1e502f1e6b526311618cb
+          git -C common checkout --detach FETCH_HEAD
+          test "$(git -C common rev-parse HEAD)" = 370d013c711f4e1617c1e502f1e6b526311618cb
+          test "$(git -C common rev-parse HEAD^{tree})" = 8aa74ee6e377181858c9712739b38b35a1f7ee22
+      - name: Execute catalog and actual profile resolution
+        working-directory: common
+        run: |
+          set -euo pipefail
+          rustc --edition=2021 --test -D warnings tests/stdlib_profiles.rs -o /tmp/profiles
+          /tmp/profiles
+          T=tools/atto-stdlib/Cargo.toml
+          cargo test --locked --manifest-path "$T"
+          cargo run --locked --quiet --manifest-path "$T" -- profile --backend mini --upstream . --revision HEAD > /tmp/mini.json
+          cargo run --locked --quiet --manifest-path "$T" -- profile --backend llvm --upstream . --revision HEAD > /tmp/llvm.json
+          python3 - <<'PY'
+          import json
+          mini=json.load(open('/tmp/mini.json'))['sources']
+          full=json.load(open('/tmp/llvm.json'))['sources']
+          assert len(mini)==68 and len(full)==80
+          assert 'stdlib/core/time_index_segment_ranges.atto' not in str(mini)
+          assert 'stdlib/core/time_index_segment_ranges.atto' in str(full)
+          print('TEMPORAL_PROFILE_EXCLUSION_PASS')
+          PY
+  spec:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Fetch and verify exact public spec
+        run: |
+          set -euo pipefail
+          git init spec
+          git -C spec -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-spec.git c594a3d079ab8c2e017eb6c27d2b1e68d595a3c1
+          git -C spec checkout --detach FETCH_HEAD
+          test "$(git -C spec rev-parse HEAD)" = c594a3d079ab8c2e017eb6c27d2b1e68d595a3c1
+          test "$(git -C spec rev-parse HEAD^{tree})" = 560844ecc0caf8c3ad20efa01ab83c822329e99e
+      - name: Run spec lint and existing models
+        working-directory: spec
+        run: |
+          set -euo pipefail
+          python3 tools/spec-lint/verify_raw_checkout.py --self-test
+          python3 tools/spec-lint/verify_raw_checkout.py .
+          cargo test --locked --offline --manifest-path tools/spec-lint/Cargo.toml
+          cargo run --locked --offline --quiet --manifest-path tools/spec-lint/Cargo.toml -- .
+          node --test tests/*.test.mjs
+          node formal/escape-sidecar-trigger-reference-v2.mjs
+          node tests/guarantee-resource-accounting-v1-model.mjs
+          if test -f conformance/record-capture-delimiter-model.mjs; then node conformance/record-capture-delimiter-model.mjs; fi
+      - name: Execute exact temporal SMT proof
+        working-directory: spec
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y z3
+          z3 -T:30 verification/formal/time-segment-range-v1.smt2 | diff -u verification/formal/time-segment-range-v1.expected -
+          z3 -T:30 verification/permission-provider-pruning.smt2 | diff -u verification/permission-provider-pruning.expected -
+          z3 -T:30 verification/permission-effect-closure.smt2 | diff -u verification/permission-effect-closure.expected -
+          printf '%s\n' unsat unsat unsat sat unsat unsat > /tmp/guarantee-expected
+          z3 -smt2 tests/guarantee-resource-accounting-v1.smt2 | diff -u /tmp/guarantee-expected -
