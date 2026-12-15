@@ -1,0 +1,70 @@
+name: Exact reconciled public backend library qualification
+on:
+  push:
+    branches: ['ci/atto-public-library-reconciled-rs-llvm-v2']
+permissions: {}
+jobs:
+  rs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Fetch exact public compiler and shared profile trees
+        run: |
+          set -euo pipefail
+          git init source
+          git -C source -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-source.rs.git 1bf682f1e4b807eecfb45bb5a0c1dcec97f11be3
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = 1bf682f1e4b807eecfb45bb5a0c1dcec97f11be3
+          test "$(git -C source rev-parse HEAD^{tree})" = ccf374ba10eb3bd6d8a3a56fe534067ddd958804
+          git init common
+          git -C common -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-common-source.git f9980029fe59bc033af6a63bae41fa0cfd5dea35
+          git -C common checkout --detach FETCH_HEAD
+          test "$(git -C common rev-parse HEAD)" = f9980029fe59bc033af6a63bae41fa0cfd5dea35
+          test "$(git -C common rev-parse HEAD^{tree})" = 8aa74ee6e377181858c9712739b38b35a1f7ee22
+      - name: Verify real committed source lock and profile
+        run: |
+          set -euo pipefail
+          T=common/tools/atto-stdlib/Cargo.toml
+          cargo run --locked --manifest-path "$T" -- --compiler source audit --upstream common --upstream-ref HEAD --require-lock
+          cargo run --locked --manifest-path "$T" -- --compiler source check-profile --backend rs --upstream common
+      - name: Build compiler and execute existing real library guests
+        working-directory: source
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.85.1 --profile minimal --target wasm32-unknown-unknown
+          rustup default 1.85.1
+          cargo build --locked --release --bin attoc
+          node tests/atto_libraries.mjs target/release/attoc
+          ATTOC=target/release/attoc node tests/constant_import_guest.mjs
+          ATTOC=target/release/attoc node tests/aot_no_fallback_guest.mjs
+  llvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Fetch exact public compiler and shared profile trees
+        run: |
+          set -euo pipefail
+          git init source
+          git -C source -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-source.llvm.git ebfdfcf6ceccf71fc23a5b9ca87f5d10392c28af
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = ebfdfcf6ceccf71fc23a5b9ca87f5d10392c28af
+          test "$(git -C source rev-parse HEAD^{tree})" = cc4c9c1b4b94686175820f055ec9ca77d8590edf
+          git init common
+          git -C common -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-common-source.git f9980029fe59bc033af6a63bae41fa0cfd5dea35
+          git -C common checkout --detach FETCH_HEAD
+          test "$(git -C common rev-parse HEAD)" = f9980029fe59bc033af6a63bae41fa0cfd5dea35
+          test "$(git -C common rev-parse HEAD^{tree})" = 8aa74ee6e377181858c9712739b38b35a1f7ee22
+      - name: Verify real committed source lock and profile
+        run: |
+          set -euo pipefail
+          T=common/tools/atto-stdlib/Cargo.toml
+          cargo run --locked --manifest-path "$T" -- --compiler source audit --upstream common --upstream-ref HEAD --require-lock
+          cargo run --locked --manifest-path "$T" -- --compiler source check-profile --backend llvm --upstream common
+      - name: Build compiler and execute existing real library guests
+        working-directory: source
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y build-essential cmake clang llvm-dev python3
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --target oreslang-llvmc --parallel 2
+          ctest --test-dir build -R '^native_atto_libraries_v1$' --no-tests=error --output-on-failure -V
