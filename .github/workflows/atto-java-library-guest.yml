@@ -1,0 +1,55 @@
+name: Exact Java public library guests with verified JDK
+on:
+  push:
+    branches: ['ci/atto-public-library-java-verified-jdk25']
+permissions: {}
+jobs:
+  java:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Fetch exact public compiler and shared profile trees
+        run: |
+          set -euo pipefail
+          git init source
+          git -C source -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-source.java.git c0141a5a57fdacbc43528724fd57e1776e8a9db2
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = c0141a5a57fdacbc43528724fd57e1776e8a9db2
+          test "$(git -C source rev-parse HEAD^{tree})" = 467840b8a0c20d1fe13787fa67ef383a8f13fe7a
+          git init common
+          git -C common -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-common-source.git f9980029fe59bc033af6a63bae41fa0cfd5dea35
+          git -C common checkout --detach FETCH_HEAD
+          test "$(git -C common rev-parse HEAD)" = f9980029fe59bc033af6a63bae41fa0cfd5dea35
+          test "$(git -C common rev-parse HEAD^{tree})" = 8aa74ee6e377181858c9712739b38b35a1f7ee22
+      - name: Verify real committed source lock and profile
+        run: |
+          set -euo pipefail
+          T=common/tools/atto-stdlib/Cargo.toml
+          cargo run --locked --manifest-path "$T" -- --compiler source audit --upstream common --upstream-ref HEAD --require-lock
+          cargo run --locked --manifest-path "$T" -- --compiler source check-profile --backend java --upstream common
+      - name: Install checksum-pinned GraalVM Community JDK 25.0.1
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 --output "$RUNNER_TEMP/jdk.tar.gz" https://github.com/graalvm/graalvm-ce-builds/releases/download/jdk-25.0.1/graalvm-community-jdk-25.0.1_linux-x64_bin.tar.gz
+          echo "01e39fe1a87f28b842a3e4e3b77be9b544dca3a58fa6e93b924a6106c8bac7fb  $RUNNER_TEMP/jdk.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/jdk"
+          tar -xzf "$RUNNER_TEMP/jdk.tar.gz" -C "$RUNNER_TEMP/jdk" --strip-components=1
+          echo "JAVA_HOME=$RUNNER_TEMP/jdk" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/jdk/bin" >> "$GITHUB_PATH"
+      - name: Build compiler and execute existing real library guests
+        working-directory: source
+        run: |
+          set -euo pipefail
+          java --version
+          mvn -B -ntp -Dmaven.test.skip=true compile dependency:build-classpath -Dmdep.outputFile=target/shared-stdlib-classpath
+          cmp library/core/cmp.atto target/classes/dev/oreslang/lib/core/cmp.atto
+          for unit in secure stats; do cmp "library/alloc/$unit.atto" "target/classes/dev/oreslang/lib/alloc/$unit.atto"; done
+          classpath="$PWD/target/classes:$(cat target/shared-stdlib-classpath)"
+          run_guest(){ java --enable-native-access=ALL-UNNAMED -Dpolyglot.engine.WarnInterpreterOnly=false -cp "$classpath" dev.oreslang.launcher.OresMain "$1"; }
+          for guest in tests/atto_libraries/{core_cmp,core_mem_align_edges,java_core_cmp_extensions}.atto tests/fixtures/alloc_foundations_smoke.atto; do
+            status=0; run_guest "$guest" || status=$?; test "$status" -eq 42; echo "PASS $guest (exit $status)"
+          done
+          expect_guest_failure(){ local output status=0; output="$(run_guest "tests/fixtures/$1.atto" 2>&1)" || status=$?; test "$status" -eq 1; grep -F "$2" <<< "$output"; }
+          expect_guest_failure alloc_foundations_negative_closed_read 'alloc/secure: closed or out-of-bounds read'
+          expect_guest_failure alloc_foundations_negative_secure_wipe 'alloc/secure: guaranteed zeroization requires backend support'
+          expect_guest_failure alloc_foundations_negative_stats_budget 'alloc/stats: live byte budget outside'
