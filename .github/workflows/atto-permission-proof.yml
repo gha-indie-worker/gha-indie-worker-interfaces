@@ -1,0 +1,31 @@
+name: Exact public Atto permission proof
+on:
+  push:
+    branches: ['ci/atto-permission-smt-1047ebce']
+permissions: {}
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Fetch exact public spec and verify
+        run: |
+          set -euo pipefail
+          git init spec
+          cd spec
+          git -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-spec.git 1047ebcef9f5a78625f7c01955e6a203dc57213a
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = 1047ebcef9f5a78625f7c01955e6a203dc57213a
+          test "$(git rev-parse HEAD^{tree})" = af2d6ee646bfc377101b7fcc903032f6f51627da
+      - name: Execute finite and symbolic proof
+        working-directory: spec
+        run: |
+          set -euo pipefail
+          node --test tests/permission-provider-pruning-model.mjs
+          if ! command -v z3 >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y z3
+          fi
+          z3 --version
+          z3 -T:30 verification/permission-provider-pruning.smt2 | tee /tmp/proof
+          diff -u verification/permission-provider-pruning.expected /tmp/proof
