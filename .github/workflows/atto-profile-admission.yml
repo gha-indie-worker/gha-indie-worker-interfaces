@@ -1,0 +1,46 @@
+name: Exact public Atto reusable admission regression
+on:
+  push:
+    branches: ['ci/atto-profile-ci-82a0a69b']
+permissions: {}
+jobs:
+  source-admission:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Fetch verified public source
+        run: |
+          set -euo pipefail
+          git init source
+          git -C source -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-common-source.git 82a0a69be3a64c470639e13f04538ad242680ab9
+          git -C source checkout --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = 82a0a69be3a64c470639e13f04538ad242680ab9
+          test "$(git -C source rev-parse HEAD^{tree})" = 2a4a4a52ca627a35be5742fc8236f52afaa484e5
+      - name: Execute actual source profile and reusable workflow commands
+        working-directory: source
+        run: |
+          set -euo pipefail
+          T=tools/atto-stdlib/Cargo.toml
+          rustc --edition=2021 --test -D warnings tests/stdlib_profiles.rs -o /tmp/profile
+          /tmp/profile
+          cargo test --locked --manifest-path "$T"
+          cargo clippy --locked --manifest-path "$T" --all-targets -- -D warnings
+          cargo fmt --manifest-path "$T" --check
+          tool() { cargo run --locked --quiet --manifest-path "$T" -- "$@"; }
+          tool profile --backend mini --upstream . --revision HEAD > /tmp/mini.json
+          tool profile --backend llvm --upstream . --revision HEAD > /tmp/llvm.json
+          python3 -c 'import json; assert len(json.load(open("/tmp/mini.json"))["sources"])==68; assert len(json.load(open("/tmp/llvm.json"))["sources"])==79'
+          root=$(mktemp -d)
+          trap 'rm -rf "$root"' EXIT
+          mkdir -p "$root/vendor/atto-stdlib"
+          printf '{"version":1,"upstream":{},"units":[{"source":"stdlib/core/identity.atto","output":"library/core/identity.atto"}]}\n' > "$root/vendor/atto-stdlib/lock.json"
+          tool --compiler "$root" sync --upstream . --revision HEAD
+          git -C "$root" init
+          git -C "$root" add .
+          git -C "$root" -c user.name=Test -c user.email=test@example.invalid commit -qm lock
+          tool --compiler "$root" audit --upstream . --upstream-ref HEAD --require-lock
+          tool --compiler "$root" check-profile --backend mini --upstream .
+          if tool --compiler "$root" check-profile --backend invalid --upstream .; then exit 1; fi
+          touch "$root/library/core/extra.atto"
+          if tool --compiler "$root" check-profile --backend mini --upstream .; then exit 1; fi
+          echo REUSABLE_PROFILE_COMMANDS_PASS
