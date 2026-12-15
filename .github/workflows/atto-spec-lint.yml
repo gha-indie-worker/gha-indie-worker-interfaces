@@ -1,0 +1,28 @@
+name: Exact spec lint recovery and normative models
+on:
+  push:
+    branches: ['ci/atto-spec-lint-44208d55']
+permissions: {}
+jobs:
+  spec:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Verify exact public tree
+        run: |
+          set -euo pipefail
+          git init spec
+          git -C spec -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-spec.git 44208d55e864e144b9b39a6cefa76f5b8572d818
+          git -C spec checkout --detach FETCH_HEAD
+          test "$(git -C spec rev-parse HEAD)" = 44208d55e864e144b9b39a6cefa76f5b8572d818
+          test "$(git -C spec rev-parse HEAD^{tree})" = 009d48296b65244f80071324961c36ba8ac53a62
+      - name: Execute full specification lint and negative controls
+        working-directory: spec
+        run: |
+          set -euo pipefail
+          python3 tools/spec-lint/verify_raw_checkout.py --self-test
+          python3 tools/spec-lint/verify_raw_checkout.py .
+          cargo test --locked --offline --manifest-path tools/spec-lint/Cargo.toml
+          cargo run --locked --offline --quiet --manifest-path tools/spec-lint/Cargo.toml -- .
+          node --test tests/colon-only-call-labels-model.test.mjs tests/nested-wrapper-contract.test.mjs tests/implicit-const-contract.test.mjs tests/explicit-initialization-contract.test.mjs
+          node tests/guarantee-resource-accounting-v1-model.mjs
