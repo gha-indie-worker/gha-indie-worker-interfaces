@@ -1,0 +1,40 @@
+name: Exact public Atto library domain test
+on:
+  push:
+    branches: ['ci/atto-public-stdlib-profile-68ba482f']
+permissions: {}
+jobs:
+  source-free-probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Real runner and Rust compiler
+        run: |
+          set -euo pipefail
+          rustc --version
+          printf '#[test] fn probe() { assert_eq!(2 + 2, 4); }\n' > /tmp/probe.rs
+          rustc --test /tmp/probe.rs -o /tmp/probe
+          /tmp/probe
+  public-source-test:
+    needs: source-free-probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Fetch exact PUBLIC source without credentials; verify commit and tree
+        run: |
+          set -euo pipefail
+          git init source
+          cd source
+          git -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-common-source.git 68ba482ffe0e63f4685aa7ec2aa7e44e701072ad
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = 68ba482ffe0e63f4685aa7ec2aa7e44e701072ad
+          test "$(git rev-parse HEAD^{tree})" = e908e1b646a4925771d0c3cb310fb9e46775e377
+          git ls-tree -r HEAD | wc -l
+      - name: Compile and run actual shared profile tests
+        working-directory: source
+        run: |
+          set -euo pipefail
+          rustc --version
+          rustc --edition=2021 --test -D warnings tests/stdlib_profiles.rs -o /tmp/atto-profile
+          /tmp/atto-profile
+          git diff --exit-code HEAD --
