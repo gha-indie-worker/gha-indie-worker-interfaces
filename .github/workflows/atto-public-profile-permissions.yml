@@ -1,0 +1,67 @@
+name: Exact public Atto profile and permission model
+on:
+  push:
+    branches: ['ci/atto-public-profile-permissions-f3a0d839']
+permissions: {}
+jobs:
+  profile-lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Fetch exact public common source
+        run: |
+          set -euo pipefail
+          git init source
+          cd source
+          git -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-common-source.git f3a0d839f626e414418a922956dfefa8648e672e
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = f3a0d839f626e414418a922956dfefa8648e672e
+          test "$(git rev-parse HEAD^{tree})" = 584a1ba6fd159ae5857cc301cde2747909bd21ae
+      - name: Strict Rust suite, lint and formatting
+        working-directory: source
+        run: |
+          set -euo pipefail
+          rustc --edition=2021 --test -D warnings tests/stdlib_profiles.rs -o /tmp/atto-profile
+          /tmp/atto-profile
+          T=tools/atto-stdlib/Cargo.toml
+          cargo test --locked --manifest-path "$T"
+          cargo clippy --locked --manifest-path "$T" --all-targets -- -D warnings
+          cargo fmt --manifest-path "$T" --check
+      - name: Resolve manifests and exercise admitted and rejected source locks
+        working-directory: source
+        run: |
+          set -euo pipefail
+          T=tools/atto-stdlib/Cargo.toml
+          cargo run --locked --quiet --manifest-path "$T" -- profile --backend mini --upstream . --revision HEAD > /tmp/mini.json
+          cargo run --locked --quiet --manifest-path "$T" -- profile --backend llvm --upstream . --revision HEAD > /tmp/llvm.json
+          python3 -c 'import json; m=json.load(open("/tmp/mini.json")); f=json.load(open("/tmp/llvm.json")); assert len(m["sources"]) == 68 and len(f["sources"]) == 79; assert m["execution"] == "NOT_EXECUTED"; assert "stdlib/core/timeseries_bounds.atto" not in m["sources"]; assert "stdlib/core/num.atto" in m["sources"]; print("PROFILE_MANIFEST_PASS")'
+          if cargo run --locked --quiet --manifest-path "$T" -- profile --backend invalid --upstream . --revision HEAD; then exit 1; fi
+          root=$(mktemp -d)
+          trap 'rm -rf "$root"' EXIT
+          mkdir -p "$root/vendor/atto-stdlib"
+          for unit in cmp deploy_route; do
+            printf '{"version":1,"upstream":{},"units":[{"source":"stdlib/core/%s.atto","output":"library/core/%s.atto"}]}\n' "$unit" "$unit" > "$root/vendor/atto-stdlib/lock.json"
+            cargo run --locked --quiet --manifest-path "$T" -- --compiler "$root" sync --upstream . --revision HEAD
+            if [ "$unit" = cmp ]; then
+              cargo run --locked --quiet --manifest-path "$T" -- --compiler "$root" check-profile --backend mini --upstream .
+            else
+              if cargo run --locked --quiet --manifest-path "$T" -- --compiler "$root" check-profile --backend mini --upstream .; then exit 1; fi
+              cargo run --locked --quiet --manifest-path "$T" -- --compiler "$root" check-profile --backend llvm --upstream .
+            fi
+          done
+          git diff --exit-code HEAD --
+  permission-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fetch exact public spec and run model
+        run: |
+          set -euo pipefail
+          git init spec
+          cd spec
+          git -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-spec.git bf0739b6683f6ccb5d2306c431ea4a6299feef90
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = bf0739b6683f6ccb5d2306c431ea4a6299feef90
+          test "$(git rev-parse HEAD^{tree})" = c0e21b2146dc4ca36aa878d64c52d0b2a4be0641
+          node --version
+          node --test tests/permission-provider-pruning-model.mjs
