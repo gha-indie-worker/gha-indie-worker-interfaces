@@ -1,0 +1,43 @@
+name: Exact spec lint recovery and normative models
+on:
+  push:
+    branches: ['ci/atto-scoped-deadline-52c02773']
+permissions: {}
+jobs:
+  spec:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Verify exact public tree
+        run: |
+          set -euo pipefail
+          git init spec
+          git -C spec -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-spec.git 52c02773b9b00b6be597d554c9cabec01c39cb98
+          git -C spec checkout --detach FETCH_HEAD
+          test "$(git -C spec rev-parse HEAD)" = 52c02773b9b00b6be597d554c9cabec01c39cb98
+          test "$(git -C spec rev-parse HEAD^{tree})" = d86f309da455271b3d53431a29702d93821dae1d
+      - name: Execute full specification lint and negative controls
+        working-directory: spec
+        run: |
+          set -euo pipefail
+          python3 tools/spec-lint/verify_raw_checkout.py --self-test
+          python3 tools/spec-lint/verify_raw_checkout.py .
+          cargo test --locked --offline --manifest-path tools/spec-lint/Cargo.toml
+          cargo run --locked --offline --quiet --manifest-path tools/spec-lint/Cargo.toml -- .
+          node --test tests/colon-only-call-labels-model.test.mjs tests/nested-wrapper-contract.test.mjs tests/implicit-const-contract.test.mjs tests/explicit-initialization-contract.test.mjs
+          node tests/guarantee-resource-accounting-v1-model.mjs
+      - name: Execute temporal and permission SMT proofs
+        working-directory: spec
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y z3
+          z3 -T:30 verification/formal/time-segment-range-v1.smt2 | tee /tmp/time-proof
+          diff -u verification/formal/time-segment-range-v1.expected /tmp/time-proof
+          z3 -T:30 verification/permission-provider-pruning.smt2 | diff -u verification/permission-provider-pruning.expected -
+          z3 -T:30 verification/permission-effect-closure.smt2 | diff -u verification/permission-effect-closure.expected -
+          printf '%s\n' unsat unsat unsat sat unsat unsat > /tmp/guarantee-expected
+          z3 -smt2 tests/guarantee-resource-accounting-v1.smt2 | diff -u /tmp/guarantee-expected -
+          echo TEMPORAL_AND_PERMISSION_PROOFS_PASS
+          z3 -T:30 verification/formal/scoped-deadline-arithmetic-v1.smt2 | tee /tmp/deadline
+          diff -u verification/formal/scoped-deadline-arithmetic-v1.expected /tmp/deadline
+          echo SCOPED_DEADLINE_PROOF_PASS
