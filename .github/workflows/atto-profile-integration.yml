@@ -1,0 +1,71 @@
+name: Requalify merged main integration and canonical profile gates
+on:
+  push:
+    branches: ['ci/atto-profile-integration-d5d2ed93']
+permissions: {}
+jobs:
+  profiles:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Verify both exact public integration trees
+        run: |
+          set -euo pipefail
+          git init source
+          cd source
+          git -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-common-source.git 8a740a6aad38c1b35e14f8768c7118ad16b0a065
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = 8a740a6aad38c1b35e14f8768c7118ad16b0a065
+          test "$(git rev-parse HEAD^{tree})" = f6932571f959d5738b60ed60a73abd32b8ef9c57
+          rustc --edition=2021 --test -D warnings tests/stdlib_profiles.rs -o /tmp/profile
+          /tmp/profile
+          node --test tests/canonical-stdlib-bytes.test.mjs tests/byte_buffer_source_contract.test.mjs tests/alloc_core_std_source.test.mjs
+          git -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-common-source.git d5d2ed93f734181040507a3c0c0016fdf6607ea6
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = d5d2ed93f734181040507a3c0c0016fdf6607ea6
+          test "$(git rev-parse HEAD^{tree})" = d5b93fe0ece7221c8ddd9ba37dd45fb7548b9ae1
+      - name: Rust and canonical byte source contracts
+        working-directory: source
+        run: |
+          set -euo pipefail
+          T=tools/atto-stdlib/Cargo.toml
+          rustc --edition=2021 --test -D warnings tests/stdlib_profiles.rs -o /tmp/profile
+          /tmp/profile
+          cargo test --locked --manifest-path "$T"
+          cargo clippy --locked --manifest-path "$T" --all-targets -- -D warnings
+          cargo fmt --manifest-path "$T" --check
+          cargo run --locked --manifest-path "$T" -- profile --backend mini --upstream . --revision HEAD > /tmp/mini.json
+          cargo run --locked --manifest-path "$T" -- profile --backend llvm --upstream . --revision HEAD > /tmp/llvm.json
+          python3 -c 'import json; assert len(json.load(open("/tmp/mini.json"))["sources"])==68; assert len(json.load(open("/tmp/llvm.json"))["sources"])==79'
+          node --test tests/canonical-stdlib-bytes.test.mjs tests/byte_buffer_source_contract.test.mjs tests/alloc_core_std_source.test.mjs
+          rustc --edition=2021 --test -D warnings tests/byte_buffer_reference.rs -o /tmp/byte
+          /tmp/byte
+      - name: Exercise committed source lock and native sanitizer checks
+        working-directory: source
+        run: |
+          set -euo pipefail
+          T=tools/atto-stdlib/Cargo.toml
+          root=$(mktemp -d)
+          trap 'rm -rf "$root"' EXIT
+          mkdir -p "$root/vendor/atto-stdlib"
+          printf '{"version":1,"upstream":{},"units":[{"source":"stdlib/core/identity.atto","output":"library/core/identity.atto"}]}\n' > "$root/vendor/atto-stdlib/lock.json"
+          cargo run --locked --manifest-path "$T" -- --compiler "$root" sync --upstream . --revision HEAD
+          git -C "$root" init
+          git -C "$root" add .
+          git -C "$root" -c user.name=Test -c user.email=test@example.invalid commit -qm lock
+          cargo run --locked --manifest-path "$T" -- --compiler "$root" audit --upstream . --upstream-ref HEAD --require-lock
+          cargo run --locked --manifest-path "$T" -- --compiler "$root" check-profile --backend mini --upstream .
+          cmake -S native -B /tmp/atto-common-native -DATTO_COMMON_SANITIZERS=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build /tmp/atto-common-native --parallel 2
+          ctest --test-dir /tmp/atto-common-native --output-on-failure
+      - name: UTF8 SMT proof and newly merged capability reference regression
+        working-directory: source
+        run: |
+          set -euo pipefail
+          if ! command -v z3 >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y z3; fi
+          printf 'unsat\nunsat\nunsat\nsat\nsat\n' > /tmp/utf.expected
+          z3 -T:60 verification/formal/alloc-utf8-encoding-v1.smt2 | diff -u /tmp/utf.expected -
+          z3 -T:60 verification/formal/Utf8CursorProgress.smt2 | diff -u /tmp/utf.expected -
+          node reference/research-capture-summary-v1.mjs
+          node reference/capability-capture-closure-bounded-v1.mjs
+          node --test tests/research-critical-effect-differential.test.mjs tests/critical-effect-closure-v1.test.mjs
