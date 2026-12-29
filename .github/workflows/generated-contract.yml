@@ -26,7 +26,7 @@ jobs:
         run: python3 -m pip install --quiet jsonschema
       - name: Check generated policy, freeze bits, and JSON Schema runtime
         run: python3 scripts/check-generated-contract.py --freeze --require-readonly
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165
         with:
           distribution: temurin
           java-version: '21'

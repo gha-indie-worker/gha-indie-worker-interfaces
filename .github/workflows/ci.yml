@@ -33,7 +33,7 @@ jobs:
       - name: Test
         run: cargo test --all-targets
       - name: Install Java 21 for Oreslang runtime proof
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165
         with:
           distribution: temurin
           java-version: '21'
